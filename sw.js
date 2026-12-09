@@ -1,4 +1,4 @@
-var CACHE = 'ayfy-v1';
+var CACHE = 'ayfy-v2';
 var SHELL = ['./', './index.html', './manifest.webmanifest'];
 
 self.addEventListener('install', function (e) {
@@ -20,14 +20,20 @@ self.addEventListener('fetch', function (e) {
     var url = new URL(req.url);
     if (url.origin !== self.location.origin) return; // audius api/audio: straight to network
 
+    // the app shell always comes from the network when it can, so a new
+    // version is never hidden behind a stale cached page
     if (req.mode === 'navigate') {
         e.respondWith(
-            caches.match('./index.html').then(function (hit) {
-                var net = fetch(req).then(function (res) {
-                    caches.open(CACHE).then(function (c) { c.put('./index.html', res.clone()); });
-                    return res;
-                }).catch(function () { return hit; });
-                return hit || net;
+            fetch(req).then(function (res) {
+                if (res && res.ok) {
+                    var copy = res.clone();
+                    caches.open(CACHE).then(function (c) { c.put('./index.html', copy); });
+                }
+                return res;
+            }).catch(function () {
+                return caches.match('./index.html').then(function (hit) {
+                    return hit || caches.match('./');
+                });
             })
         );
         return;
