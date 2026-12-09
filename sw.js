@@ -1,4 +1,4 @@
-var CACHE = 'ayfy-v3';
+var CACHE = 'ayfy-v4';
 var SHELL = ['./', './index.html', './manifest.webmanifest'];
 
 self.addEventListener('install', function (e) {
@@ -11,6 +11,15 @@ self.addEventListener('activate', function (e) {
         caches.keys().then(function (keys) {
             return Promise.all(keys.map(function (k) { return k === CACHE ? null : caches.delete(k); }));
         }).then(function () { return self.clients.claim(); })
+        .then(function () {
+            // a new version took over: reload open pages once so they run the new shell
+            return self.clients.matchAll({ type: 'window' });
+        })
+        .then(function (list) {
+            (list || []).forEach(function (c) {
+                try { if ('navigate' in c && c.visibilityState === 'visible' && c.url.indexOf(self.location.origin) === 0) c.navigate(c.url); } catch (e) {}
+            });
+        })
     );
 });
 
