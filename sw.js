@@ -1,4 +1,4 @@
-var CACHE = 'ayfy-v2';
+var CACHE = 'ayfy-v3';
 var SHELL = ['./', './index.html', './manifest.webmanifest'];
 
 self.addEventListener('install', function (e) {
@@ -24,7 +24,7 @@ self.addEventListener('fetch', function (e) {
     // version is never hidden behind a stale cached page
     if (req.mode === 'navigate') {
         e.respondWith(
-            fetch(req).then(function (res) {
+            fetch(req, { cache: 'no-store' }).then(function (res) {
                 if (res && res.ok) {
                     var copy = res.clone();
                     caches.open(CACHE).then(function (c) { c.put('./index.html', copy); });
