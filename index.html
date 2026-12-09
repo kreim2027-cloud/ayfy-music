@@ -695,7 +695,8 @@ function errorBlock() {
 function renderHome() {
     var box = $('#home');
     box.innerHTML = '';
-    if (S.homeError) box.appendChild(errorBanner());
+    var live = S.home.filter(function (r) { return r.status === 'ready' || r.status === 'loading'; });
+    if (S.homeError && live.length) box.appendChild(errorBanner());
     var shown = 0;
     S.home.forEach(function (row) {
         if (row.status === 'empty' || row.status === 'error') return;
