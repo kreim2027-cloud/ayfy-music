@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "io.github.kreim2027_cloud.twa",
+        "sha256_cert_fingerprints": ["CC:ED:BD:D5:B0:19:3D:BE:C5:5A:0E:DA:E4:35:C4:25:28:A2:D2:ED:2B:3D:BA:F3:39:F7:3E:4E:D2:53:AA:99"]
+      }
+    }]
