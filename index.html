@@ -66,6 +66,9 @@ main{padding:0 14px;flex:1 0 auto}
 .empty button{padding:11px 20px;border-radius:999px;background:var(--accent);color:#08110f;font-weight:600;font-size:14px}
 .note{font-size:12px;color:var(--muted);padding:8px 10px;border-radius:10px;background:var(--surf);border:1px solid var(--line);margin-bottom:12px;line-height:1.55}
 .note.warn{color:#f0c9a8;border-color:#3a2c22;background:#1c1512}
+.retry-inline{margin-inline-start:8px;padding:6px 14px;border-radius:999px;background:var(--accent);color:#08110f;font-weight:600;font-size:12px;border:0}
+.empty .retry-inline{margin-top:6px}
+.err-code{font-size:11px;color:#6f6f79;direction:ltr;unicode-bidi:embed}
 .player{position:fixed;inset-inline:0;bottom:0;z-index:20;direction:ltr;background:rgba(18,18,21,.96);backdrop-filter:blur(18px);border-top:1px solid var(--line);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:none}
 .player.on{display:block}
 .p-top{display:flex;align-items:center;gap:10px}
@@ -160,6 +163,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border:0;border-radiu
 
 <main>
   <section id="view-home">
+    <noscript><div class="empty"><h2>لازم تفعّل الجافاسكريبت</h2><p>التطبيق محتاج الجافاسكريبت عشان يجيب الأغاني. فعّله من إعدادات المتصفح وجرّب تاني.</p></div></noscript>
     <div class="home" id="home"></div>
   </section>
 
@@ -347,13 +351,36 @@ var S = {
     jobs: {},
     failed: {},
     artUrls: {},
-    storageOk: true
+    storageOk: true,
+    homeBusy: false,
+    homeError: null
 };
 
 function slim(t) { return { id: t.id, title: t.title, artist: t.artist, artwork: t.artwork, duration: t.duration || 0 }; }
 
 /* ---------------- audius ---------------- */
+var APP_VERSION = '1.1.0';
+var HOSTS = (function () {
+    var list = [
+        'https://api.audius.co/v1',
+        'https://discoveryprovider.audius.co/v1',
+        'https://discoveryprovider2.audius.co/v1',
+        'https://discoveryprovider3.audius.co/v1'
+    ];
+    try {
+        var ov = new URLSearchParams(location.search).get('api');
+        if (ov) list.unshift(ov.replace(/\/+$/, ''));
+    } catch (e) {}
+    try {
+        var saved = localStorage.getItem('ayfy:api');
+        if (saved && list.indexOf(saved) > 0) { list.splice(list.indexOf(saved), 1); list.unshift(saved); }
+    } catch (e) {}
+    return list;
+})();
+var API = HOSTS[0];
+
 function streamUrl(id) { return API + '/tracks/' + encodeURIComponent(id) + '/stream?app_name=' + APP_NAME; }
+
 function playable(t) {
     if (!t || !t.id) return false;
     if (t.is_streamable === false) return false;
@@ -371,27 +398,61 @@ function norm(t) {
         duration: t.duration || 0
     };
 }
-function apiUrl(path, params) {
-    var u = new URL(API + path);
-    u.searchParams.set('app_name', APP_NAME);
-    Object.keys(params || {}).forEach(function (k) { u.searchParams.set(k, params[k]); });
+function qs(params) {
+    var u = new URLSearchParams();
+    u.set('app_name', APP_NAME);
+    Object.keys(params || {}).forEach(function (k) { u.set(k, params[k]); });
     return u.toString();
 }
-function fetchJSON(u) {
-    return fetch(u, { headers: { Accept: 'application/json' } }).then(function (r) {
-        if (!r.ok) throw new Error('http-' + r.status);
-        return r.json();
-    });
+function errCode(e) {
+    if (!e) return 'unknown';
+    if (e.name === 'AbortError') return 'timeout';
+    if (e.status) return 'http ' + e.status;
+    if (e.name === 'TypeError') return 'network';
+    return String(e.message || e).slice(0, 40);
 }
+function fetchOnce(u, ms) {
+    if (!window.AbortController) return fetch(u, { headers: { Accept: 'application/json' } });
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, ms);
+    return fetch(u, { headers: { Accept: 'application/json' }, signal: ctl.signal })
+        .then(function (r) { clearTimeout(timer); return r; },
+              function (e) { clearTimeout(timer); throw e; });
+}
+/* one request, tried against every known Audius host in turn */
+function fetchJSON(path, params) {
+    var i = 0;
+    function attempt() {
+        var base = HOSTS[i];
+        var u = base + path + '?' + qs(params);
+        return fetchOnce(u, 12000)
+            .then(function (r) {
+                if (!r.ok) { var e = new Error('http-' + r.status); e.status = r.status; throw e; }
+                return r.json();
+            })
+            .then(function (j) {
+                API = base;
+                try { localStorage.setItem('ayfy:api', base); } catch (e) {}
+                return j;
+            })
+            .catch(function (e) {
+                i++;
+                if (i >= HOSTS.length) throw e;
+                return attempt();
+            });
+    }
+    return attempt();
+}
+
 function trendingTracks(time, genre) {
     var params = { time: time || 'week', limit: 20 };
     if (genre) params.genre = genre;
-    return fetchJSON(apiUrl('/tracks/trending', params))
+    return fetchJSON('/tracks/trending', params)
         .then(function (j) { return (j.data || []).filter(playable).map(norm); });
 }
 function playlistSearch(terms, nameRe) {
     return Promise.all(terms.map(function (term) {
-        return fetchJSON(apiUrl('/playlists/search', { query: term, limit: 12 }))
+        return fetchJSON('/playlists/search', { query: term, limit: 12 })
             .then(function (j) { return j.data || []; })
             .catch(function () { return []; });
     })).then(function (groups) {
@@ -418,11 +479,11 @@ function playlistSearch(terms, nameRe) {
     });
 }
 function playlistTracks(id) {
-    return fetchJSON(apiUrl('/playlists/' + encodeURIComponent(id) + '/tracks', { limit: 100 }))
+    return fetchJSON('/playlists/' + encodeURIComponent(id) + '/tracks', { limit: 100 })
         .then(function (j) { return (j.data || []).filter(playable).map(norm); });
 }
 function search(q, offset) {
-    return fetchJSON(apiUrl('/tracks/search', { query: q, limit: 24, offset: offset || 0 }))
+    return fetchJSON('/tracks/search', { query: q, limit: 24, offset: offset || 0 })
         .then(function (j) { return (j.data || []).filter(playable).map(norm); });
 }
 
@@ -562,17 +623,80 @@ async function openPlaylist(pl, node) {
         if (!tracks.length) { note('قائمة التشغيل دي مش فيها حاجة تتشغّل.', true); return; }
         playTrack(tracks[0], tracks);
     } catch (e) {
-        note('مش قادر أفتح قائمة التشغيل دي دلوقتي.', true);
+        note('مش قادر أفتح قائمة التشغيل دي دلوقتي.', true, function () { openPlaylist(pl, node); });
     } finally {
         if (node) node.classList.remove('loading');
     }
 }
 
+/* ---------------- home ---------------- */
+var HOME_CACHE = 'ayfy:home:v1';
+
+function readHomeCache() {
+    try {
+        var raw = localStorage.getItem(HOME_CACHE);
+        if (!raw) return null;
+        var obj = JSON.parse(raw);
+        if (!obj || !obj.rows || !obj.rows.length) return null;
+        return obj;
+    } catch (e) { return null; }
+}
+function writeHomeCache() {
+    try {
+        var rows = S.home.filter(function (r) { return r.status === 'ready' && r.items.length; })
+            .map(function (r) { return { key: r.key, title: r.title, kind: r.kind, items: r.items.slice(0, 20) }; });
+        if (!rows.length) return;
+        localStorage.setItem(HOME_CACHE, JSON.stringify({ at: Date.now(), rows: rows }));
+    } catch (e) {}
+}
+function retryButton(fn) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'retry-inline';
+    b.textContent = 'جرّب تاني';
+    b.addEventListener('click', function () { b.disabled = true; fn(); });
+    return b;
+}
+function errorBanner() {
+    var d = document.createElement('div');
+    d.className = 'note warn';
+    d.id = 'homeerr';
+    var code = (S.homeError && S.homeError.code) ? S.homeError.code : 'unknown';
+    d.textContent = (S.homeError && S.homeError.cached)
+        ? 'مش قادر أحدّث الأغاني دلوقتي. اللي تحت محفوظ من آخر مرة. '
+        : 'مش قادر أحمل الأغاني دلوقتي. ';
+    d.appendChild(retryButton(function () { loadHome(); }));
+    var c = document.createElement('span');
+    c.className = 'err-code';
+    c.textContent = ' · ' + code + ' · ' + APP_VERSION;
+    d.appendChild(c);
+    return d;
+}
+function errorBlock() {
+    var wrap = document.createElement('div');
+    wrap.className = 'empty';
+    var h = document.createElement('h2');
+    h.textContent = 'مش قادر أوصل لـ Audius';
+    var p = document.createElement('p');
+    p.textContent = 'اتأكد إن النت شغال، وبعدين جرّب تاني.';
+    var code = document.createElement('p');
+    code.className = 'err-code';
+    code.textContent = 'السبب: ' + ((S.homeError && S.homeError.code) || 'unknown') + ' · إصدار ' + APP_VERSION;
+    wrap.appendChild(h);
+    wrap.appendChild(p);
+    wrap.appendChild(retryButton(function () { loadHome(); }));
+    wrap.appendChild(code);
+    return wrap;
+}
+
 function renderHome() {
     var box = $('#home');
     box.innerHTML = '';
+    if (S.homeError) box.appendChild(errorBanner());
+    var shown = 0;
     S.home.forEach(function (row) {
-        if (row.status === 'empty') return;
+        if (row.status === 'empty' || row.status === 'error') return;
+        shown++;
         var strip = document.createElement('section');
         var head = document.createElement('div');
         head.className = 'strip-head';
@@ -597,24 +721,47 @@ function renderHome() {
         strip.appendChild(rail);
         box.appendChild(strip);
     });
-    if (!S.home.length) return;
+    if (!shown && S.homeError) box.appendChild(errorBlock());
 }
 
 function loadHome() {
-    if (!navigator.onLine) return;
+    if (S.homeBusy) return;
+    S.homeBusy = true;
+    S.homeError = null;
     S.home = HOME_ROWS.map(function (r) {
         return { key: r.key, title: r.title, kind: r.kind, items: [], status: 'loading' };
     });
     renderHome();
-    HOME_ROWS.forEach(function (r, i) {
-        Promise.resolve()
+    var okCount = 0;
+    var firstErr = null;
+    Promise.all(HOME_ROWS.map(function (r, i) {
+        return Promise.resolve()
             .then(r.load)
             .then(function (items) {
                 S.home[i].items = items || [];
                 S.home[i].status = (items && items.length) ? 'ready' : 'empty';
-            })
-            .catch(function () { S.home[i].status = 'empty'; })
-            .then(function () { renderHome(); });
+                if (S.home[i].status === 'ready') okCount++;
+            }, function (e) {
+                S.home[i].status = 'error';
+                if (!firstErr) firstErr = e;
+            });
+    })).then(function () {
+        S.homeBusy = false;
+        if (okCount) {
+            writeHomeCache();
+        } else {
+            var code = firstErr ? errCode(firstErr) : 'unknown';
+            if (!navigator.onLine) code = 'offline';
+            S.homeError = { code: code, cached: false };
+            var cached = readHomeCache();
+            if (cached) {
+                S.home = cached.rows.map(function (r) {
+                    return { key: r.key, title: r.title, kind: r.kind, items: r.items, status: 'ready' };
+                });
+                S.homeError.cached = true;
+            }
+        }
+        renderHome();
     });
 }
 
@@ -910,13 +1057,19 @@ async function restore() {
 }
 
 /* ---------------- ui wiring ---------------- */
-function note(msg, warn) {
+function note(msg, warn, retry) {
     var n = $('#searchnote');
+    n.innerHTML = '';
     if (!msg) { n.hidden = true; return; }
     n.hidden = false;
     n.textContent = msg;
     n.className = 'note' + (warn ? ' warn' : '');
+    if (retry) {
+        n.appendChild(document.createTextNode(' '));
+        n.appendChild(retryButton(retry));
+    }
 }
+
 function setTab(tab) {
     S.tab = tab;
     $('#tab-home').setAttribute('aria-selected', tab === 'home' ? 'true' : 'false');
@@ -960,7 +1113,7 @@ async function doSearch(q, append) {
         S.searchState = items.length ? 'ok' : 'empty';
         renderSearch();
     } catch (e) {
-        note('مش قادر أوصل لـ Audius دلوقتي. جرّب تاني بعد شوية.', true);
+        note('مش قادر أوصل لـ Audius دلوقتي (' + errCode(e) + ').', true, function () { doSearch(q, append); });
         S.searchState = 'empty';
         renderSearch();
     }
@@ -1101,14 +1254,20 @@ async function boot() {
         S.storageOk = false;
         note('المتصفح ده مش بيسمح بالحفظ على الجهاز، فالأغاني مش هتفضل بعد ما تقفل الصفحة. افتح التطبيق من الشاشة الرئيسية.', true);
     }
-    await refreshLibrary();
-    await restore();
-    renderLists();
+    try { await refreshLibrary(); } catch (e) {}
+    try { await restore(); } catch (e) {}
+    try { renderLists(); } catch (e) {}
     S.searchState = 'idle';
     renderSearch();
-    if (navigator.onLine) { setTab('home'); loadHome(); }
-    else { setTab('lib'); note('انت أوفلاين. مكتبتك شغالة، والبحث محتاج نت.', false); }
+    setTab('home');
+    if (!navigator.onLine) note('انت أوفلاين. مكتبتك شغالة، والبحث محتاج نت.', false);
 }
+
+boot().catch(function (e) {
+    S.homeError = { code: errCode(e), cached: false };
+    try { renderHome(); } catch (e2) {}
+    try { setTab('home'); } catch (e2) {}
+});
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
 else boot();
