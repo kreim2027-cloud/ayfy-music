@@ -1240,6 +1240,11 @@ function wireInstall() {
 function wireSW() {
     if (!('serviceWorker' in navigator)) return;
     try {
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+            if (hadController && (!S.current || audio.paused)) location.reload();
+            hadController = false;
+        });
         navigator.serviceWorker.register('./sw.js').catch(function () {});
     } catch (e) {}
 }
