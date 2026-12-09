@@ -378,6 +378,8 @@ var HOSTS = (function () {
     return list;
 })();
 var API = HOSTS[0];
+/* diagnostic hook: ?offline=1 forces the failure path so the error state can be checked */
+var FORCE_OFFLINE = /[?&]offline=1/.test(location.search);
 
 function streamUrl(id) { return API + '/tracks/' + encodeURIComponent(id) + '/stream?app_name=' + APP_NAME; }
 
@@ -421,6 +423,7 @@ function fetchOnce(u, ms) {
 }
 /* one request, tried against every known Audius host in turn */
 function fetchJSON(path, params) {
+    if (FORCE_OFFLINE) return Promise.reject(new TypeError('Failed to fetch'));
     var i = 0;
     function attempt() {
         var base = HOSTS[i];
